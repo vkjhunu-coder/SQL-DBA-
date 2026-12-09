@@ -1,0 +1,161 @@
+/* Parameter sniffing
+Parameter sniffing is a process where the SQL Server query optimizer "sniffs" (reads) the parameter values used in the first execution of a 
+stored procedure or parameterized query to create an optimal execution plan. This plan is then cached and reused for all subsequent 
+executions to save on the CPU cost of recompilation. 
+
+Why Parameter Sniffing Occurs
+Parameter sniffing is a normal, intended behavior of SQL Server's optimization process. It occurs to improve performance by reusing 
+execution plans, which avoids the overhead of generating a new plan for every query execution. 
+
+Why It Can Become a Problem
+While beneficial most of the time, parameter sniffing leads to performance issues (inconsistent query times, high CPU usage, etc.) 
+when the data is unevenly distributed (data skew).
+
+How to fix Parameter sniffing:
+Method1: Force Query plan (From 2016 Query Store)
+
+Method2: Recompile
+EXEC sp_recompile 'dbo.usp_TopScoringPostsByDateAndScore'
+GO
+CREATE OR ALTER PROC dbo.usp_TopScoringPostsByDateAndScore
+    @StartDate DATETIME,
+    @EndDate DATETIME,
+    @MinimumScore INT
+WITH RECOMPILE
+AS
+BEGIN
+    SELECT TOP 200 p.Score, p.Title, p.Body, p.Id, p.CreationDate, u.DisplayName
+    FROM dbo.Posts p
+    INNER JOIN dbo.Users u ON p.OwnerUserId = u.Id
+    WHERE p.CreationDate BETWEEN @StartDate AND @EndDate
+        AND p.Score >= @MinimumScore
+    ORDER BY p.Score DESC;
+-- OPTION (RECOMPILE);
+END
+GO
+
+Method3: Forcing the index
+sp_helpindex 'posts'
+GO
+dbcc show_statistics('posts', 'IX_Score_CreationDate')
+select count(*) as 'cnt', score from posts group by score order by score
+
+CREATE OR ALTER PROC dbo.usp_TopScoringPostsByDateAndScore
+    @StartDate DATETIME, @EndDate DATETIME, @MinimumScore INT AS
+BEGIN
+    SELECT TOP 200 p.Score, p.Title, p.Body, p.Id, p.CreationDate, u.DisplayName
+    FROM dbo.Posts p WITH (index(IX_Score_CreationDate))
+        INNER JOIN dbo.Users u ON p.OwnerUserId = u.Id
+    WHERE p.CreationDate BETWEEN @StartDate AND @EndDate
+        AND p.Score > @MinimumScore
+    ORDER BY p.Score DESC;
+END
+GO
+
+Method4: OPTIMIZE
+CREATE OR ALTER PROC dbo.usp_TopScoringPostsByDateAndScore
+    @StartDate DATETIME, @EndDate DATETIME, @MinimumScore INT AS
+BEGIN
+    SELECT TOP 200 p.Score, p.Title, p.Body, p.Id, p.CreationDate, u.DisplayName
+    FROM dbo.Posts p
+    INNER JOIN dbo.Users u ON p.OwnerUserId = u.Id
+    WHERE p.CreationDate BETWEEN @StartDate AND @EndDate
+        AND p.Score >= @MinimumScore
+    ORDER BY p.Score DESC
+    OPTION (OPTIMIZE FOR (@MinimumScore = 1,
+                          @StartDate = '2008-07-31 21:42:52.667',
+                          @EndDate = '2013-12-31 23:59:48.203'));
+END
+GO
+ 
+ Method 5: Turn off Parameter sniffing
+ Optimizer wil chose always denstity factore not histogram 
+
+ Method6: Rewrite the SP
+
+ CREATE OR ALTER PROC dbo.usp_TopScoringPostsByDateAndScore
+    @StartDate DATETIME, @EndDate DATETIME, @MinimumScore INT
+AS
+BEGIN
+    DECLARE @StringToExecute NVARCHAR(4000);
+ 
+    SET @StringToExecute = N'
+        SELECT TOP 200 p.Score, p.Title, p.Body, p.Id, p.CreationDate, u.DisplayName
+        FROM dbo.Posts p
+        INNER JOIN dbo.Users u ON p.OwnerUserId = u.Id
+        WHERE p.CreationDate BETWEEN @StartDate AND @EndDate
+            AND p.Score >= @MinimumScore
+        ORDER BY p.Score DESC';
+ 
+    /* If they're asking for >60 days, it's big data, so get a fresh plan for it: */
+    IF DATEDIFF(DAY, @StartDate, @EndDate) > 60
+        SET @StringToExecute = @StringToExecute + N' OPTION (RECOMPILE)';
+ 
+    EXEC sp_executesql 
+        @StringToExecute,
+        N'@StartDate DATETIME, @EndDate DATETIME, @MinimumScore INT',
+        @StartDate, @EndDate, @MinimumScore;
+END
+GO
+
+SELECT
+    deqs.query_plan_hash,
+    deqs.query_hash,
+    deqp.query_plan,
+    deqs.plan_handle,
+    dest.text
+FROM sys.dm_exec_query_stats AS deqs
+CROSS APPLY sys.dm_exec_query_plan(deqs.plan_handle) AS deqp
+CROSS APPLY sys.dm_exec_sql_text(deqs.sql_handle) AS dest
+WHERE dest.text LIKE '%usp_TopScoringPostsByDateAndScore%';
+*/
+
+CREATE NONCLUSTERED INDEX [IX_CreationDate_Score]
+ON [dbo].[Posts] (CreationDate,score)
+--DROP INDEX [IX_CreationDate_Score] ON [dbo].[Posts]
+ 
+CREATE NONCLUSTERED INDEX [IX_Score_CreationDate]
+ON [dbo].[Posts] (score,CreationDate)
+--DROP INDEX [IX_Score_CreationDate] ON [dbo].[Posts]
+ 
+ 
+SELECT TOP 200 p.Score, p.Title, p.Body, p.Id, p.CreationDate, u.DisplayName
+FROM dbo.Posts p
+INNER JOIN dbo.Users u ON p.OwnerUserId = u.Id
+WHERE p.CreationDate BETWEEN '2013-01-01 01:00:00' AND '2013-01-01 02:00:00'
+    AND p.Score >= 1
+ORDER BY p.Score DESC;
+ 
+ 
+SELECT TOP 200 p.Score, p.Title, p.Body, p.Id, p.CreationDate, u.DisplayName
+FROM dbo.Posts p
+INNER JOIN dbo.Users u ON p.OwnerUserId = u.Id
+WHERE p.CreationDate BETWEEN '2008-07-31 21:42:52.667' AND '2013-12-31 23:59:48.203'
+    AND p.Score >= 1
+ORDER BY p.Score DESC;
+
+EXEC usp_TopScoringPostsByDateAndScore
+    @StartDate = '2009-01-01 10:00', @EndDate = '2009-01-01 10:01',
+    @MinimumScore = 1;
+ 
+EXEC usp_TopScoringPostsByDateAndScore
+    @StartDate = '2008-07-31 21:42:52.667', @EndDate = '2013-12-31 23:59:48.203',
+    @MinimumScore = 1;
+
+	EXEC sp_recompile 'dbo.usp_TopScoringPostsByDateAndScore'
+GO
+
+ 
+CREATE OR ALTER PROC dbo.usp_TopScoringPostsByDateAndScore
+    @StartDate DATETIME, @EndDate DATETIME, @MinimumScore INT AS
+BEGIN
+    SELECT TOP 200 p.Score, p.Title, p.Body, p.Id, p.CreationDate, u.DisplayName
+    FROM dbo.Posts p
+    INNER JOIN dbo.Users u ON p.OwnerUserId = u.Id
+    WHERE p.CreationDate BETWEEN @StartDate AND @EndDate
+        AND p.Score >= @MinimumScore
+    ORDER BY p.Score DESC;
+END
+GO
+ 
+

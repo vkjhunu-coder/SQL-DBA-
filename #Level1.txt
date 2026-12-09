@@ -1,0 +1,43 @@
+sp_helpdb master  --Not compatable on AZURE SQL DB
+GO
+sp_spaceused
+GO
+SELECT name, collation_name FROM sys.databases WHERE name = 'kmsdb';
+GO
+select * from sys.master_files --Not compatable on AZURE SQL DB
+GO
+select * from sys.database_files
+GO
+select * from sys.syslogins  --Not compatable on AZURE SQL DB
+GO
+select * from sys.sysprocesses
+GO
+SP_WHO2 active
+GO
+DBCC SQLPERF(LOGSPACE)
+GO
+EXEC sp_configure --Not compatable on AZURE SQL DB
+GO
+ALTER DATABASE kmsdb SET SINGLE_USER WITH ROLLBACK IMMEDIATE --Not compatable on AZURE SQL DB
+GO
+ALTER DATABASE kmsdb COLLATE Modern_Spanish_CI_AI_WS;
+GO
+ALTER DATABASE Products SET MULTI_USER --Not compatable on AZURE SQL DB
+GO
+
+SELECT cpu_rate / 100 as CPU_vCores,
+CAST( (process_memory_limit_mb) /1024. as DECIMAL(9,1)) as TotalMemoryGB,
+CAST( non_sos_mem_gap_mb /1024. as DECIMAL(9,1)) as NonSOSMemGapGB,  --Reserverd Memory
+CAST( (process_memory_limit_mb - non_sos_mem_gap_mb) /1024. as DECIMAL(9,1)) as TotalAvailableMemoryGB
+FROM sys.dm_os_job_object;
+
+SELECT file_id,
+       type_desc,
+       name,
+       size,
+       max_size,
+       growth
+FROM tempdb.sys.database_files;
+GO
+SELECT * FROM tempdb.sys.dm_db_file_space_usage 
+GO

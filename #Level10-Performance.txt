@@ -1,0 +1,126 @@
+SELECT 
+database_name,
+slo_name,
+max_memory,
+cpu_limit,
+dtu_limit,
+max_db_memory
+FROM sys.dm_user_db_resource_governance
+ORDER BY database_name;
+GO
+
+--How-to find out the Azure SQL DB & MI total amount of RAM
+SELECT cpu_rate / 100 as CPU_vCores,
+	CAST( (process_memory_limit_mb) /1024. as DECIMAL(9,1)) as TotalMemoryGB
+FROM sys.dm_os_job_object;
+GO
+SELECT cpu_rate / 100 as CPU_vCores,
+CAST( (process_memory_limit_mb) /1024. as DECIMAL(9,1)) as TotalMemoryGB,
+CAST( non_sos_mem_gap_mb /1024. as DECIMAL(9,1)) as NonSOSMemGapGB,
+CAST( (process_memory_limit_mb - non_sos_mem_gap_mb) /1024. as DECIMAL(9,1)) as TotalAvailableMemoryGB
+FROM sys.dm_os_job_object;
+GO
+SELECT DATABASEPROPERTYEX('DB1','ServiceObjective');
+GO
+SELECT  d.name,   
+     slo.*    
+FROM sys.databases d   
+JOIN sys.database_service_objectives slo    
+ON d.database_id = slo.database_id;  
+GO
+ALTER DATABASE DB1 MODIFY(SERVICE_OBJECTIVE = 'GP_Gen5_2');
+GO
+SELECT ER.session_id,ER.status,ER.command,ER.wait_type,ER.last_wait_type,ER.wait_time
+FROM sys.dm_exec_requests as ER
+INNER JOIN sys.dm_exec_sessions as ES
+ON ER.session_id = ES.session_id
+AND es.is_user_process = 1;
+GO
+SELECT * FROM sys.dm_db_resource_stats;
+GO
+
+
+OSTRESS: ostress -Skmssqlvm.database.windows.net -Ukms -PAmmuluns@123 -dDB1 -iD:\Subbu#Final#Content\AzureSQLDBA\StressTool\AzureSQLDB.sql -n1 -r1 -oC:\ostress
+++++++++++++++++++++++++++++++++++++++++++
+DECLARE @x int;
+DECLARE @y float;
+SET @x = 0;
+WHILE (@x < 10000)
+BEGIN
+SELECT @y = sum(cast((soh.SubTotal*soh. TaxAmt*soh. TotalDue) as float)) 
+FROM SalesLT. Customer c 
+INNER JOIN SalesLT.SalesOrderHeader soh 
+ON C.CustomerID = soh. CustomerID 
+INNER JOIN SalesLT.SalesOrderDetail sod 
+ON soh.SalesorderID = sod.SalesOrderID 
+INNER JOIN SalesLT. Product p 
+ON p.ProductID = sod.ProductID 
+GROUP BY c. CompanyName 
+ORDER BY c.CompanyName; 
+SET @x = @x + 1; 
+END 
+GO
++++++++++++++++++++++++++++++++++++++++
+SELECT MyInt = CONVERT(BIGINT, o1.object_id) + CONVERT(BIGINT, o2.object_id) + CONVERT(BIGINT, o3.object_id)
+INTO #temp
+FROM sys.objects o1
+JOIN sys.objects o2 ON o1.object_id < o2.object_id
+JOIN sys.objects o3 ON o1.object_id < o3.object_id
++++++++++++++++++++++++++++++++++++++++
+DECLARE @x int;
+SET @x = 0;
+WHILE (@x < 500)
+BEGIN
+SET @x = @x + 1;
+INSERT INTO SalesLT.OrderRating
+(SalesorderID, OrderRatingDT, OrderRating, OrderRatingComments) 
+VALUES (@x, getdate(), 5, 'This was a great order');
+END
+GO
+
+--Find Currently executing Queries, Blocking, Waits, Statement, Procedure, CPU
+
+SELECT s.session_id
+    ,r.STATUS
+    ,r.blocking_session_id AS 'blocked_by'
+    ,r.wait_type
+    ,r.wait_resource
+    ,CONVERT(VARCHAR, DATEADD(ms, r.wait_time, 0), 8) AS 'wait_time'
+    ,r.cpu_time
+    ,r.logical_reads
+    ,r.reads
+    ,r.writes
+    ,CONVERT(varchar, (r.total_elapsed_time/1000 / 86400))+ 'd ' +
+     CONVERT(VARCHAR, DATEADD(ms, r.total_elapsed_time, 0), 8)   AS 'elapsed_time'
+    ,CAST((
+            '<?query --  ' + CHAR(13) + CHAR(13) + Substring(st.TEXT, (r.statement_start_offset / 2) + 1, (
+                    (
+                        CASE r.statement_end_offset
+                            WHEN - 1
+                                THEN Datalength(st.TEXT)
+                            ELSE r.statement_end_offset
+                            END - r.statement_start_offset
+                        ) / 2
+                    ) + 1) + CHAR(13) + CHAR(13) + '--?>'
+            ) AS XML) AS 'query_text'
+    ,COALESCE(QUOTENAME(DB_NAME(st.dbid)) + N'.' + QUOTENAME(OBJECT_SCHEMA_NAME(st.objectid, st.dbid)) + N'.' + 
+     QUOTENAME(OBJECT_NAME(st.objectid, st.dbid)), '') AS 'stored_proc'
+    --,qp.query_plan AS 'xml_plan'  -- uncomment (1) if you want to see plan
+    ,r.command
+    ,s.login_name
+    ,s.host_name
+    ,s.program_name
+    ,s.host_process_id
+    ,s.last_request_end_time
+    ,s.login_time
+    ,r.open_transaction_count
+FROM sys.dm_exec_sessions AS s
+INNER JOIN sys.dm_exec_requests AS r ON r.session_id = s.session_id
+CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) AS st
+--OUTER APPLY sys.dm_exec_query_plan(r.plan_handle) AS qp -- uncomment (2) if you want to see plan
+WHERE r.wait_type NOT LIKE 'SP_SERVER_DIAGNOSTICS%'
+    OR r.session_id != @@SPID
+ORDER BY r.cpu_time DESC
+    ,r.STATUS
+    ,r.blocking_session_id
+    ,s.session_id

@@ -1,0 +1,7 @@
+/*To improve customer workload performance and reduce unnecessary resource utilization,
+the default MAXDOP setting for new databases in Azure SQL Database is changing from the 
+previous default of 0 (unlimited) to 8.*/
+
+SELECT * FROM sys.database_scoped_configurations
+GO
+ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP = 1;

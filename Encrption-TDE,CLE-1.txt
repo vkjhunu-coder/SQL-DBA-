@@ -1,0 +1,396 @@
+============
+Mastering SQL Security: Column Level Encryption in Always On Failovers
+============
+--Msg 15581, Level 16, State 7, Line 1
+--Please create a master key in the database or open the master key in the session before performing this operation.
+ 
+--Msg 15315, Level 16, State 1, Line 4
+--The key 'Customer_Sym_Key' is not open. Please open the key before using it.
+
+CREATE TABLE Customer
+(Col1        INT IDENTITY (1,1) PRIMARY KEY, 
+Customer_ID     NVARCHAR(30) NOT NULL, 
+Customer_Password NVARCHAR(100) NOT NULL
+)
+GO
+Insert into Customer values ('ABC','Password$')
+Insert into Customer values ('MNC','Password%')
+Insert into Customer values ('KMS','Password&')
+GO
+SELECT * FROM Customer
+GO
+USE DB3
+GO
+CREATE MASTER KEY ENCRYPTION BY PASSWORD = 'Admin#123';
+CREATE CERTIFICATE Customer_Certificate WITH SUBJECT = 'Customer Column Level Encryption';
+CREATE SYMMETRIC KEY Customer_Sym_Key WITH ALGORITHM = AES_256 ENCRYPTION BY CERTIFICATE Customer_Certificate;
+GO
+ALTER TABLE Customer ADD Customer_PWD varbinary(MAX)
+GO
+OPEN SYMMETRIC KEY Customer_Sym_Key
+ DECRYPTION BY CERTIFICATE Customer_Certificate;
+ 
+UPDATE Customer
+ SET Customer_PWD = EncryptByKey (Key_GUID('Customer_Sym_Key'), Customer_Password)
+ FROM Customer;
+ 
+CLOSE SYMMETRIC KEY Customer_Sym_Key;
+GO
+ALTER TABLE Customer DROP COLUMN Customer_Password;
+GO
+
+on the new destination server you can run the below commands 
+ 
+
+--OPEN MASTER KEY DECRYPTION BY PASSWORD = 'Admin#123' -- After failover we can't see the day to see the data we need to pass password
+OPEN SYMMETRIC KEY Customer_Sym_Key DECRYPTION BY CERTIFICATE Customer_Certificate;
+SELECT Customer_ID,Customer_PWD AS 'Encrypted data',
+CONVERT(nvarchar, DecryptByKey(Customer_PWD)) AS 'Decrypted Customer Password'
+ FROM Customer;
+ 
+CLOSE SYMMETRIC KEY Customer_Sym_Key;
+GO
+ 
+ 
+alter master key  REGENERATE WITH ENCRYPTION BY PASSWORD ='Admin#123'
+ 
+alter master key add encryption by password='Admin123$$'
+ 
+ 
+SELECT * FROM sys.databases WHERE is_master_key_encrypted_by_server = 1
+SELECT * FROM sys.certificates
+SELECT * FROM sys.symmetric_keys
+SELECT name,is_encrypted,is_master_key_encrypted_by_server FROM sys.databases
+GO
+ 
+If you don’t know a valid password for the Database Master Key you can create a new one. (Remember that multiple passwords can encrypt the DMK)
+alter master key add encryption by password = 'migration_password@143$$'
+ 
+Drop the encryption by the Service Master Key:
+alter master key drop encryption by service master key
+ 
+After doing this on the source you will get the error asking you to open master key as we dropped the database master key however you can decrypt it with the password you created  above ('migration_password@143$$')
+ 
+Migrate the DB using either backup and restore
+ 
+ 
+select * from sys.databases where is_master_key_encrypted_by_server=1
+alter master key add encryption by service master key
+alter master key drop encryption by password = 'migration_password@143$$'
+ 
+after performing the above steps you don't need to run open master key at all --> keep this in mind as it is applicable for normal db's
+ 
+alter master key   FORCE  REGENERATE WITH ENCRYPTION BY PASSWORD ='Admin143$$'  (don't make use of this at any cost)
+alternatively you can add one more password by running the below command and after the failover it will work as expected by supplying the new password or old password
+ alter master key add encryption by password='Admin243$$'
+ 
+ 
+BACKUP SERVICE MASTER KEY
+ TO FILE = 'C:\temp\JBSAG1_Service_master_key'
+ENCRYPTION BY PASSWORD = 'Passw0rd';
+ 
+RESTORE SERVICE MASTER KEY
+FROM FILE = 'C:\temp\JBSAG1_Service_master_key'
+DECRYPTION BY PASSWORD = 'Passw0rd';
+GO
+
+🔍 Best Practice (if trying to preserve encrypted data):
+
+OPEN MASTER KEY DECRYPTION BY PASSWORD = 'Admin#123';
+ALTER MASTER KEY ADD ENCRYPTION BY SERVICE MASTER KEY;
+
+
+OPEN MASTER KEY DECRYPTION BY PASSWORD = 'Admin#123';
+ALTER MASTER KEY DROP ENCRYPTION BY SERVICE MASTER KEY;
+
+===========================================================================================
+How to add a TDE encrypted user database to an Always On Availability Group
+
+BACKUP DATABASE [KMS_Index_PROD] TO DISK=N'C:\BACKUP\KMS_Index_PROD.bak' WITH MEDIAPASSWORD ='Admin$123' --till SQL 2012
+GO
+ 
+SELECT * FROM sys.symmetric_keys
+SELECT * FROM sys.asymmetric_keys
+SELECT * FROM sys.certificates
+SELECT * FROM sys.openkeys
+SELECT * FROM sys.key_encryptions
+SELECT * FROM sys.column_encryption_key_values
+SELECT * FROM sys.security_policies
+SELECT * FROM sys.security_predicates
+SELECT * FROM sys.column_encryption_keys
+GO
+ 
+SELECT name,is_encrypted,is_master_key_encrypted_by_server FROM sys.databases
+GO
+ 
+USE master
+GO
+SELECT e.name as EndpointName,
+sp.name AS EndpointOwner,
+et.PayloadType,
+e.state_desc
+FROM sys.endpoints e
+INNER JOIN sys.server_principals sp
+ON e.principal_id = sp.principal_id
+RIGHT OUTER JOIN ( VALUES ( 2, 'TSQL'),
+( 3, 'SERVICE_BROKER'), ( 4, 'DATABASE_MIRRORING') )
+AS et ( typeid, PayloadType )
+ON et.typeid = e.type
+
+-- Check the status as database is busy decrypting – see image below
+-- You can also use the SQL below to get a more informative message
+SELECT DB_NAME(database_id) AS DatabaseName
+   , encryption_state
+   , encryption_state_desc =
+      CASE encryption_state
+         WHEN '0'  THEN  'No database encryption key present, no encryption'
+         WHEN '1'  THEN  'Unencrypted'
+         WHEN '2'  THEN  'Encryption in progress'
+         WHEN '3'  THEN  'Encrypted'
+         WHEN '4'  THEN  'Key change in progress'
+         WHEN '5'  THEN  'Decryption in progress'
+         WHEN '6'  THEN  'Protection change in progress (The certificate or asymmetric key that is encrypting the database encryption key is being changed.)'
+         ELSE 'No Status'
+         END
+   , percent_complete
+   , encryptor_thumbprint
+   , encryptor_type  
+FROM sys.dm_database_encryption_keys
+GO
+ 
+ 
+/*
+Setting Up Transparent Data Encryption for Database in an Availability Group
+Step 1: Create a database master key on the primary replica.
+*/
+use master;
+ 
+CREATE MASTER KEY ENCRYPTION 
+BY PASSWORD = '571093E5-9265-493F-AE2C-83453ED8D4CF'
+GO
+ 
+-- Check the master key created above
+-- Look for name: ##MS_DatabaseMasterKey##
+select * from sys.symmetric_keys;
+ 
+/*
+Step 2: Create a certificate protected by the database master key.
+*/
+ 
+/***************************************************************************/
+-- Decide on an appropriate name and subject for your environment
+-- In this case the certificate is: TDECertificate and Subject: ‘TDE Certificate'
+ 
+CREATE CERTIFICATE TDECertificate
+WITH SUBJECT = 'TDE Certificate',
+EXPIRY_DATE = '2100-12-31';
+ 
+-- Check that the certificate was created above
+select name
+   , pvt_key_encryption_type_desc
+   , issuer_name
+   , subject
+   , expiry_date
+   , start_date
+from sys.certificates
+where name = 'TDECertificate';
+ 
+/*
+Step 3: Backup the certificate to a file.
+*/
+/**************************************************************************
+   Backup the certificate to a file
+*/
+ 
+use master;
+ 
+BACKUP CERTIFICATE TDECertificate
+TO FILE = 'C:\Temp\TDECertificate.cer'
+WITH PRIVATE KEY (FILE = 'C:\Temp\TDECertificate.pvk',
+ENCRYPTION BY PASSWORD = '571093E5-9265-493F-AE2C-83453ED8D4CF')
+GO
+ 
+/*
+Perform the following on the secondary replicas
+Step 4: Copy the certificate and the private key to the secondary replicas. You should copy the above two files to the location on the replicas that will be specified in Step 6 below.
+ 
+Step 5: Create a database master key on the secondary replicas. Now you will create a certificate on the secondary replicas by using the primary replica's certificate that you copied in Step 5 above.
+*/
+ 
+/**************************************************************************
+   Change connection to Secondary Replica
+*/
+ 
+use master;
+ 
+CREATE MASTER KEY ENCRYPTION 
+BY PASSWORD = '571093E5-9265-493F-AE2C-83453ED8D4CF'
+GO
+ 
+-- Check if the master key was created
+select * from sys.symmetric_keys;
+ 
+ 
+/*
+Step 6: Create a certificate on all the secondary replicas. Remember to use the password previously used in Step 3 above.
+*/
+ 
+ 
+/***************************************************************************/
+-- Create the certificate on the Secondary Replicas
+use master;
+ 
+CREATE CERTIFICATE TDECertificate
+FROM FILE = 'C:\Temp\TDECertificate.cer'
+WITH PRIVATE KEY (FILE = 'C:\Temp\TDECertificate.pvk',
+DECRYPTION BY PASSWORD = '571093E5-9265-493F-AE2C-83453ED8D4CF')
+ 
+-- Resume database in HA group
+-- I found sometimes that the database is on Pause in the Replicas
+-- Just right-click and resume the database again
+ 
+ 
+
+Perform the following on the primary replica
+Step 7: Create a database encryption key and use the certificate to protect it.
+The database encryption key (DEK) is a symmetric key to encrypt the actual database content using AES algorithms.
+/***************************************************************************/
+-- You will get a warning when creating the database encryption key
+-- The warning is to make sure you backup the certificate and the private key
+ 
+use [AdventureWorks2014];
+ 
+CREATE DATABASE ENCRYPTION KEY
+WITH ALGORITHM = AES_256
+ENCRYPTION BY SERVER CERTIFICATE TDECertificate
+GO
+
+
+/*
+Perform the following on the primary replica
+Step 8: Enable TDE on all databases in the Always On Availability Group. Here you will set the encryption to on for a database.
+*/
+ 
+--You can monitor the progress of the encryption process by using the SELECT statement below.
+ 
+/***************************************************************************/
+
+use master;
+ 
+ALTER DATABASE [AdventureWorks2014]
+SET ENCRYPTION ON
+ 
+ -- Check
+select db.name
+   , db.is_encrypted
+   , dm.encryption_state
+   , dm.percent_complete
+   , dm.key_algorithm
+   , dm.key_length
+from sys.databases db
+left outer join sys.dm_database_encryption_keys dm
+   on db.database_id = dm.database_id
+ 
+/*
+You can run the above SELECT on any of the secondary replicas as well and you will find that the database is in the process of being encrypted (if it is a large database) or has already been encrypted.
+*/
+ 
+--https://www.mssqltips.com/sqlservertip/7384/enable-tde-sql-server-alwayson-availablity-group/
+
+=======================================================================================
+SQL Server 2016 Always Encrypted: Easy to Implement, Tough to Crack
+What is Always Encrypted
+Always Encrypted is a feature used to manage encryption and decryption keys on the client side in order to keep sensitive data secure in the SQL Server databases. It allows you to control access to your sensitive data and limit possible data loss. You can set up the Always Encrypted feature for database columns by specifying encryption algorithms and keys.
+Always Encrypted uses two encryption keys to protect data:
+	• Column Encryption Key (CEK) that encrypts data in an encrypted column.
+	• Column Master Key (CMK) that encrypts a column encryption key. At least one master key should exist to encrypt columns.
+Always Encrypted supports two encryption types for the keys:
+	• Deterministic that generates the same encrypted value for any plaintext value. It allows using point lookups, equality joins, grouping, filtering, and indexing on encrypted table columns.
+	• Randomized that generates different encrypted values for the same plaintext value. It prevents from using joining, grouping, searching, and indexing on encrypted table columns.
+
+Background
+As a primer, Always Encrypted is different from Transparent Data Encryption (TDE) in two major ways:
+	• You encrypt at the column level, rather than the entire database.
+	• The data is encrypted both at transit data transfer and in memory (decryption is handled by the client driver), meaning you can protect the data from both malicious administrators and man-in-the-middle attacks. (TDE only encrypts data at rest.)
+
+
+
+When to use Always Encrypted
+
+To protect data in memory from identity/credential-based attacks, businesses can use Always Encrypted, which encrypts sensitive data in specific database columns in memory or “in use” during computations. The data remains protected even if the entire system is compromised, e.g., by ransomware. Attacks that involve scanning the memory of the SQL Server process or attempting to extract data from a memory dump are also ineffective against Always Encrypted.
+
+ Always Encrypted allows SQL Server users to reduce the risk of storing data in the cloud, or to leverage third-party vendors for DBA services without violating compliance requirements.
+
+ However, Always Encrypted relies on a client-side database driver within an application to encrypt the requested data before sending it to the database and to decrypt encrypted data in query results. Reliance on a client-sideWindows driver means that applications may require changes to work with Always Encrypted requirements and restrictions. For example, Always Encrypted supports only a few simple operations on encrypted database columns. This tends to limit its use to only higher-risk sensitive data, such as:
+
+Personal data like customer names and credit card numbers, especially in regulated industries
+To improve security when outsourcing DBA services
+To improve security of data in transit and in use beyond what SSL alone can offer
+A good rule of thumb for Always Encrypted is it works best to protect sensitive data that you need to store but don’t need to search on or display to application users. Beginning with SQL Server 2019 (15.x), Always Encrypted supports secure enclaves, which removes some of the limitations on operations you can perform on encrypted data. 
+
+									
+Using Transparent Data Encryption and Always Encrypted together
+To create a “defense in depth” or layered encryption protocol for your data, TDE and Always Encrypted can be used together alongside Transport Layer Security (TLS). 
+In this scenario, TDE acts as the defensive front line by encrypting the full database at risk, and may suffice to meet compliance requirements. TLS then encrypts data as it is transferred over a network. Finally, Always Encrypted protects the most sensitive data from privileged user attacks, malware that has compromised the database environments, and other threats against the data while it is in use. 
+ TDE works with SQL Server 2008 and above as well as Azure SQL Database, but requires SQL Server Enterprise Edition. Always Encrypted works with all editions of SQL Server 2016 (13.x) SP1 and above, plus Azure SQL Database. Both TDE and Always Encrypted are free in Azure SQL Database. 
+
+How to Use Always Encrypted
+Using Always Encrypted requires a small amount of preparation within the database server storing the encrypted tables. The preparation is a two-step process:
+	• Create the column master key definition
+	• Create the column encryption key
+
+A Column Encryption Key is used to protect and encrypt data in a column. A Column Master Key is used to protect the (one or more) column encryption keys. The information about the Column Master Key is stored in external key stores like:
+	• Azure Key Vault: A key vault used to safeguard and manage cryptographic keys and secrets used for encryption and decryption of sensitive data within Microsoft Azure.
+	• Windows Certificate Store: A certificate container built into Windows that stores and manages the certificates.
+	• Hardware Security Module (HSM): A hardware device specially designed to securely store sensitive data
+
+
+Column Master Key
+The column master key is a certificate that is stored within a Windows certificate store (which is used the demo as a certificate storage option), a third-party hardware security module (a generic name for third-party solutions for installing, managing and using certificates ), or the Azure Key Vault (Microsoft’s cloud-based solution for certificate management).
+
+On the SQL Server side we have a Column Encryption Key (CEK) that is used to encrypt and decrypt data. That is stored encrypted in the database. The CEK is encrypted by the Column Master Key (CMK) which is actually a certificate and key pair that commonly sit on the client machine - usually an application server. 
+
+SQL Server 2016 Always Encrypted Concepts
+There are several core concepts used in Always Encrypted:
+	• Column Master Key - this is an encryption key that protects the column encryption key(s). You must have at least one master key before encrypting any columns.
+	• Column Encryption Key - this is the encryption key that actually protects that encrypted columns.
+	• Column-level encryption setting - a column must be set to encrypted, with a specific column encryption key, the algorithm (currently only one algorithm is supported), and the type of encryption to be used:
+		○ Deterministic - always encrypts to the same ciphertext, so can be used for certain operations (point lookups, distinct, group by) and can be indexed.
+		○ Randomized - more secure, but cannot be evaluated or used in any operations (write/display only) and cannot be indexed.
+	• Connection string - in order for the client driver to understand that column encryption is in use, the connection string must have the following attribute:
+Column Encryption Setting = enabled;
+The application code itself, aside from the setting in the connection string, does not have to change at all, since it doesn't need to know which columns are actually encrypted.
+
+NOTE CONNECTION STRING: 
+Column Encryption Setting=enabled
+
+
+
+
+
+SQL Server Always Encrypted - Serving applications using Azure Key Vault and Certificate Store
+https://www.mssqltips.com/sqlservertip/4011/sql-server-2016-always-encrypted/
+
+
+
+CREATE TABLE EmpInfo(
+  EmpID INT PRIMARY KEY,
+  JobTitle NVARCHAR(50) NOT NULL,
+  LoginID NVARCHAR(256) NOT NULL,
+  NatID NVARCHAR(15) NOT NULL);
+GO
+ 
+INSERT INTO EmpInfo(EmpID, JobTitle, LoginID, NatID) 
+SELECT BusinessEntityID, JobTitle, LoginID, NationalIDNumber
+FROM AdventureWorks2022.HumanResources.Employee
+WHERE NationalIDNumber IS NOT NULL;
+
+
+
+
+
+
+
+
+
+

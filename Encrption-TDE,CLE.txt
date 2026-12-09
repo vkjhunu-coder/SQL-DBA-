@@ -1,0 +1,356 @@
+# Log Shipping & Mirroring Troubleshooting Guide
+
+---
+
+## Log Shipping Troubleshooting
+
+When a ticket is received related to Log Shipping jobs or databases, follow the steps below based on the failing job.
+
+---
+
+### If Backup Job (LS_BACKUP) is Failing
+
+1) Disk Space Full (Most Common Cause)
+
+**Error:**
+`Operating system error 112 (There is not enough space on the disk)`
+
+**Action:**
+
+* Verify disk space and retention policy.
+* Clean up old backup files to free disk space.
+* Check if any disk-full alert ticket is created.
+* If an alert exists, contact the monitoring team and request assignment of the ticket.
+* Once cleanup is done and disk is healthy, LS backup job should succeed.
+* Alerts will auto-close in the monitoring tool.
+* Close both tickets and create a new ticket for job recreation if required.
+* Verify if backup cleanup job exists.
+* If not present, coordinate with the application team to create a cleanup job.
+* Perform RCA if disk-full alerts are recurring.
+
+---
+
+2) Backup Folder Missing / Deleted / Network Path Issue / Folder Renamed / Permission Issue
+
+**Error Example:**
+
+```
+Error: Cannot open backup device '\\Laptop-r7g26m0m\ls_backup_ad20191\AdventureWorks2019_20260106030547.trn'.
+Operating system error 67 (The network name cannot be found.)
+```
+
+**Action:**
+
+* Identify the previous backup location and folder name.
+* Verify the folder exists with the same name.
+* If it is a network path:
+
+  * Check accessibility.
+  * If inaccessible, contact the Windows team.
+* Create the folder with the same name.
+* Grant required permissions to the SQL Server service account.
+* If the network path is on another server without access, coordinate with the Windows team.
+
+---
+
+3) Recovery Model Changed to SIMPLE / Pseudo Full Recovery / Full Backup Missing
+
+**Errors:**
+
+```
+The statement BACKUP LOG is not allowed while the recovery model is SIMPLE.
+BACKUP LOG cannot be performed because there is no current database backup.
+```
+
+**Action:**
+
+* Change recovery model from SIMPLE to FULL.
+* Trigger a differential backup (preferred for large DBs) or full backup.
+* Resume log backups.
+
+---
+
+4) Backup Job Disabled / Cancelled / Deleted
+
+**Action:**
+
+* Monitoring alerts will trigger if backup job is not running.
+* Check previous mails/tickets related to job disable/cancel/delete.
+* If activity is planned, inform the application team.
+* Temporarily disable alerts and re-enable after activity completion.
+* If no info is available, contact the application team for clarification.
+
+---
+
+5) SQL Service / SQL Agent Down / MSDB Corruption / DB Not Online / LDF Corruption
+
+**Action:**
+
+* Investigate the root cause.
+* Fix service, MSDB, database state, or log file corruption issues.
+
+---
+
+6) Database in OFFLINE / SINGLE_USER Mode
+
+**Error:**
+
+```
+Cannot open database "AdventureWorks2019" requested by the login.
+```
+
+**Investigation Query:**
+
+```sql
+SELECT TE.name AS EventName,
+       T.DatabaseName,
+       T.StartTime,
+       T.HostName,
+       T.ApplicationName,
+       T.LoginName,
+       T.SessionLoginName
+FROM sys.fn_trace_gettable(CONVERT(VARCHAR(150),
+       (SELECT TOP 1 value FROM sys.fn_trace_getinfo(NULL) WHERE property = 2)), DEFAULT) AS T
+JOIN sys.trace_events AS TE ON T.EventClass = TE.trace_event_id
+WHERE TE.name IN ('Database Offline', 'Database Online')
+ORDER BY T.StartTime DESC;
+```
+
+**Action:**
+
+* Check with the application team for maintenance activities.
+* If none, bring DB online and set to MULTI_USER mode.
+
+---
+
+7) Disk Write Protection
+
+**Action:**
+
+* Coordinate with the Windows team.
+
+---
+
+8) Database Owner / Job Owner Changed
+
+**Error:**
+
+```
+Non-SysAdmins have been denied permission to run CmdExec job steps without a proxy account.
+```
+
+**Action:**
+
+* Job owner must always be `sa`.
+* Coordinate with the application team.
+* Change job owner to `sa`.
+
+---
+
+9) Timezone Issue
+
+* Verify server time, SQL Server time, and monitoring tool timezone configuration.
+
+---
+
+### If Copy Job (LS_COPY) is Failing
+
+#### 1) Disk Space Full
+
+* Same as LS_BACKUP disk-full resolution.
+
+#### 2) Copy Folder Missing / Deleted / Network Path Issue / Permission Issue / Drive Letter Changed
+
+**Error:**
+
+```
+Cannot open backup device '\\Laptop-r7g26m0m\ls_copy_ad20191\AdventureWorks2019_20260106030547.trn'.
+```
+
+**Action:**
+
+* Verify folder existence.
+* Verify network connectivity.
+* Restore correct path and permissions.
+
+#### 3) MSDB / SQL Agent Down / Job Disabled or Cancelled
+
+* Investigate and fix services/jobs.
+
+#### 4) Large Backup File / Network I/O Issue
+
+* Check network latency and bandwidth.
+* Validate I/O throughput.
+
+---
+
+### If Restore Job (LS_RESTORE) is Failing
+
+#### 1) SQL Service / SQL Agent Down / MSDB Corruption
+
+* Investigate and fix.
+
+#### 2) Disk Full During Restore
+
+**Cause:**
+
+* Active transactions on primary.
+* Too many VLFs on primary log file.
+
+**Action:**
+
+* Issue is on primary server.
+* Check and manage primary log file.
+
+#### 3) Standby Mode DB in Use
+
+* Enable "Disconnect users" option during restore.
+
+#### 4) Folder Missing / Access Issue
+
+* Verify backup and copy folder permissions (Read/Write).
+
+#### 5) DB Not in RESTORING or STANDBY Mode
+
+* Coordinate with app team.
+* Reconfigure copy and restore jobs.
+
+#### 6) Alert Job Failure but Restore Success
+
+* Validate actual restore job history.
+* Validate alert job configuration and dependencies.
+
+#### 7) Version Mismatch
+
+* SQL supports restore from lower to higher versions only.
+
+| Source | Target | Supported |
+| ------ | ------ | --------- |
+| 2016   | 2022   | Yes       |
+| 2022   | 2016   | No        |
+
+---
+
+## Log Shipping Out-of-Sync Issue
+
+**Cause:**
+
+* Manual log backup triggered.
+* LSN chain broken.
+
+**Errors:**
+
+* Gap in log chain
+* Log too recent to apply
+
+**Resolution:**
+
+* If DB in RESTORING:
+
+  * Take differential backup on primary.
+  * Restore on secondary with `NORECOVERY`.
+* If DB in STANDBY:
+
+  * Take full backup on primary.
+  * Restore on secondary with `STANDBY` and `REPLACE`.
+
+---
+
+### Corrupted .trn File / Missing .tuf File
+
+**Error:**
+
+* Standby file (.tuf) missing
+
+**Action:**
+
+* Check if `.tuf` file exists.
+* If missing:
+
+  * Take full backup on primary.
+  * Restore on secondary with STANDBY mode.
+
+---
+
+### Alert Job
+
+* Always verify:
+
+  * Backup job
+  * Copy job
+  * Restore job
+
+---
+
+Log Shipping Assignment Link:
+https://docs.google.com/forms/d/e/1FAIpQLSfad831qXw9wruaY4XeB4vrNgsFl7YGCtoM8gEGXSCEwr-vDw/viewform?usp=sharing&ouid=102969043277792497364
+
+
+# Mirroring Troubleshooting
+
+## Principal Database / Instance
+
+### Automatic Failover (With Witness)
+
+* If principal is down → automatic failover occurs.
+* Principal becomes mirror.
+* Mirror becomes principal.
+
+### Without Witness
+
+* No automatic failover.
+* Application outage occurs.
+* Manual failover required.
+
+**Commands:**
+
+```sql
+-- Principal database is down
+ALTER DATABASE <DB_Name> SET PARTNER FAILOVER;
+
+-- Principal instance is down
+ALTER DATABASE <DB_Name> SET PARTNER FORCE_SERVICE_ALLOW_DATA_LOSS;
+```
+
+---
+
+### Endpoint Disconnected
+
+```sql
+SELECT * FROM sys.endpoints;
+ALTER ENDPOINT mirroring STATE = STOPPED;
+ALTER ENDPOINT mirroring STATE = STARTED;
+```
+
+---
+
+### Mirror Server Issues
+
+**Symptoms:**
+
+* Principal log file grows
+* Data sync stops
+* Status shows DISCONNECTED
+
+**Resolution:**
+
+* Fix mirror server ASAP.
+* If delay is long:
+
+  * Increase principal log file size.
+  * Or break mirroring.
+  * Shrink log file if space is critical.
+  * Reconfigure mirroring.
+
+---
+
+## Witness Server
+
+* No automatic failover without witness server.
+* Witness is required for automatic failover support.
+
+---
+
+DB Mirroring Assignment:
+======
+https://docs.google.com/forms/d/e/1FAIpQLSdPupZVIsMkWNcUa4kuCiE4TyRnLtvrbTsMkE6i3RZY56hn4w/viewform?usp=sharing&ouid=102969043277792497364

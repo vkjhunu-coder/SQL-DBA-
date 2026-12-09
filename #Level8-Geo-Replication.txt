@@ -1,0 +1,50 @@
+--Geo-Replication on a secondary database.
+ALTER DATABASE AzureGeoRepl ADD SECONDARY ON SERVER rbc2
+WITH ( ALLOW_CONNECTIONS = ALL )
+
+--Failover
+ALTER DATABASE AzureGeoRepl FAILOVER
+ALTER DATABASE AzureGeoRepl FORCE_FAILOVER_ALLOW_DATA_LOSS
+
+--Removing Geo-Replication
+ALTER DATABASE AzureGeoRepl REMOVE SECONDARY ON SERVER rbc
+
+--https://github.com/Huachao/azure-content/blob/master/articles/sql-database/sql-database-geo-replication-transact-sql.md
+
+--Use the following statement to show all databases with geo-replication links.
+SELECT 
+ database_id
+ ,start_date
+ ,modify_date
+ ,partner_server
+ ,partner_database
+ ,replication_state_desc
+ ,role
+ ,secondary_allow_connections_desc 
+FROM [sys].geo_replication_links;
+
+--Use the following statement to show the replication lags and last replication time of my secondary databases of MyDB.
+SELECT 
+ link_guid
+ ,partner_server
+ ,last_replication
+ ,replication_lag_sec
+FROM sys.dm_geo_replication_link_status
+
+--Use the following statement to show the most recent geo-replication operations associated with database MyDB.
+
+SELECT * 
+FROM sys.dm_operation_status 
+WHERE major_resource_id = 'DB1'
+ORDER BY start_time DESC
+
+--VDI STATUS
+SELECT
+ r.session_id, r.status, r.command, r.wait_type
+ , r.percent_complete, r.estimated_completion_time
+FROM sys.dm_exec_requests r JOIN sys.dm_exec_sessions s
+ ON r.session_id = s.session_id
+WHERE r.session_id <> @@SPID
+AND s.is_user_process = 0
+AND r.command like 'VDI%'
+GO

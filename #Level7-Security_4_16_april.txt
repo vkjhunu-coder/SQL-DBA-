@@ -1,0 +1,130 @@
+Security:
+https://docs.microsoft.com/en-us/azure/azure-sql/database/logins-create-manage
+https://techcommunity.microsoft.com/t5/azure-database-support-blog/lesson-learned-23-how-to-add-aad-security-groups-to-azure-sql/ba-p/368866
+
+--LOGINMANAGER
+--DBMANAGER
+
+--Create a new SQL login and give them a password (connect to master) 
+CREATE LOGIN anil WITH PASSWORD = 'Cloud@123'
+
+--Create a new SQL user from that login(Connect to database) 
+
+CREATE USER anil FROM LOGIN anil; 
+
+SELECT * FROM SYS.SYSusers
+
+--Grant permission on Server or Database level
+ALTER ROLE [serveradmin] ADD MEMBER [Anil] 
+
+EXEC sp_addrolemember N'db_owner',N'naveen'
+EXEC sp_droprolemember N'db_owner',N'Raja'
+
+--Contained database users 
+CREATE USER [naveen] WITH PASSWORD = 'Cloud@123'
+
+SELECT * FROM sys.firewall_rules
+GO
+SELECT * FROM sys.database_firewall_rules
+GO
+/*To create or modify a server level rule using
+EXECUTE sp_set_firewall_rule N'my_server_rule','168.0.0.2','168.0.0.2'; 
+--Delete Firewall rule
+EXECUTE sp_delete_database_firewall_rule N'my_server_rule';  
+/*Database level rules can only be created using Transact-SQL*/
+EXECUTE sp_set_database_firewall_rule N'my_db_rule',@start_ip_address = '168.0.0.0', @end_ip_address = '168.0.0.0'
+--Delete Firewall rule
+EXECUTE sp_delete_database_firewall_rule N'my_db_rule'; 
+*/
+
+EXEC sp_change_users_login 'report' -- Its is not compatable
+GO
+SELECT * FROM sys.sql_logins
+GO
+SELECT * FROM sys.database_principals
+GO
+SELECT * FROM sys.sysusers
+GO
+SELECT * FROM sys.event_log
+
+
+select p.name,p.sid
+from sys.database_principals p
+where p.type in ('G','S','U')
+and p.sid not in (select sid from sys.server_principals)
+and p.name not in (
+    'dbo',
+    'guest',
+    'INFORMATION_SCHEMA',
+    'sys',
+    'MS_DataCollectorInternalUser'
+) ;
+
+ALTER LOGIN [A] DISABLE
+GO
+ALTER LOGIN [A] ENABLE
+GO
+CREATE USER [A] FROM LOGIN [A]
+GO
+ALTER LOGIN [A] WITH PASSWORD = 'Cloud@123'
+GO
+CREATE LOGIN anil WITH PASSWORD = 'Cloud@123',
+sid = 0x0106000000000064000000000000000087DAEEBEAE2E2C4BAEB698B2B1E0BC64
+GO
+--CREATE USER
+SELECT 'CREATE USER '+name +' FROM LOGIN ' +name
+FROM sys.sql_logins
+WHERE TYPE = 'S'
+
+--SET NEW PASSWORD
+SELECT 'ALTER LOGIN '+name +' WITH PASSWORD =''Cloud@123'''
+FROM sys.sql_logins
+WHERE TYPE = 'S'
+
+--ENABLE LOGIN
+SELECT 'alter login '+name +' enable'
+FROM sys.sql_logins
+WHERE TYPE = 'S'
+GO
+
+DROP USER [A]
+DROP LOGIN [A]
+GO
+CREATE LOGIN anil WITH PASSWORD = 'Cloud@123',
+sid = 0x0106000000000064000000000000000087DAEEBEAE2E2C4BAEB698B2B1E0BC64
+GO
+CREATE USER [A] FROM LOGIN [A]
+GO
+
+SELECT database_name,start_time,end_time,event_type, severity =
+CASE Severity
+WHEN 0 THEN 'Informational'
+WHEN 1 THEN 'WARNING'
+WHEN 2 THEN 'ERROR'
+ELSE 'No Data Avaliable'
+END,
+description
+FROM sys.event_log 
+ORDER BY start_time DESC
+
+-- add contained Azure AD user 
+CREATE USER [name@domain.com] FROM EXTERNAL PROVIDER 
+WITH DEFAULT_SCHEMA = dbo;
+
+-- add user to role(s) in db 
+ALTER ROLE dbmanager ADD MEMBER [name@domain.com]; 
+ALTER ROLE loginmanager ADD MEMBER [name@domain.com]; 
+
+--Method1 - if login is exists
+ALTER LOGIN [B] ENABLE
+GO
+CREATE USER [B] FROM LOGIN [B]
+GO
+ALTER LOGIN [B] WITH PASSWORD = 'Cloud@123'
+
+--Method2 - if login doesn't exists
+CREATE LOGIN C WITH PASSWORD = 'Cloud@123',
+sid = 0x010600000000006400000000000000002732EA459F2B4046818D2B353DCAADB2
+GO
+CREATE USER [C] FROM LOGIN [C]
+  

@@ -1,0 +1,117 @@
+--Create a DATABSE named KMS_Index_PROD
+
+CREATE DATABASE KMS_Index_PROD
+GO
+
+USE KMS_Index_PROD
+SET NOCOUNT ON;
+GO
+
+--Create a schema named KMSTech_Prod
+CREATE SCHEMA [KMSTech_Prod] AUTHORIZATION [dbo];
+
+--Create HOLs table in KMSTech_Prod database
+CREATE Table [KMSTech_Prod].[HOLs](
+column1 INT,
+column2 VARCHAR(8000),
+column3 CHAR(10),
+column4 INT);
+Go
+
+--Insert 1000 records into HOLs table.
+DECLARE @COUNT INT;
+SET @COUNT =1;
+DECLARE @DATA1 VARCHAR(7000)
+SET @DATA1 = REPLICATE ('bigdata',1000)
+WHILE @COUNT < 1001
+BEGIN
+DECLARE @DATA2 INT;
+SET @DATA2 = ROUND (10000000*rand(),0);
+INSERT INTO [KMSTech_Prod].[HOLs] VALUES (@COUNT,@DATA1,'AAAA',@DATA2);
+SET @COUNT =@COUNT +1;
+END
+GO
+
+--To Observe Reads
+SET STATISTICS IO ON;
+
+
+--Command to identify where storage is allocated for this table.
+sp_helpindex 'KMSTech_Prod.HOLs'
+
+--Check the no. of logical reads and observe the clustered index scan happened
+SELECT * FROM [KMSTech_Prod].[HOLs]
+WHERE Column4=5343683
+
+--Creates Non Clustered Index on a HEAP Table.
+CREATE NONCLUSTERED INDEX NCL_HOLs_Column4
+ON [KMSTech_Prod].[HOLs](Column4);
+GO --DROP INDEX NCL_HOLs_Column4 ON [KMSTech_Prod].[HOLs]
+
+--Check the execution time and observer the index seek and key look up happened(We are searching on Column4 and asking for 4 columns in a table, to get other column SQL server has look into cluster index) 
+SELECT * FROM [KMSTech_Prod].[HOLs]
+WHERE Column4=9442447
+
+
+-------------------------------------Non Clustered Index on Clustered Index Table---------------------------------------------------------
+DROP TABLE KMSTech_Prod.HOLs
+
+--Create HOLs table in KMSTech_Prod database
+CREATE Table [KMSTech_Prod].[HOLs](
+column1 INT,
+column2 VARCHAR(8000),
+column3 CHAR(10),
+column4 INT);
+Go
+
+--Insert 1000 records into HOLs table.
+DECLARE @COUNT INT;
+SET @COUNT =1;
+DECLARE @DATA1 VARCHAR(7000)
+SET @DATA1 = REPLICATE ('bigdata',1000)
+WHILE @COUNT < 1001
+BEGIN
+DECLARE @DATA2 INT;
+SET @DATA2 = ROUND (10000000*rand(),0);
+INSERT INTO [KMSTech_Prod].[HOLs] VALUES (@COUNT,@DATA1,'AAAA',@DATA2);
+SET @COUNT =@COUNT +1;
+END
+GO
+
+--To Observe Reads
+SET STATISTICS IO ON;
+
+
+--Create a cluster index on Column1 column on HOLs table
+CREATE CLUSTERED INDEX CL_HOLs_Column1
+ON [KMSTech_Prod].[HOLs](Column1);
+GO --DROP INDEX CL_HOLs_Column1 ON [KMSTech_Prod].[HOLs]
+
+--Creates Non Clustered Index on a HEAP Table.
+CREATE NONCLUSTERED INDEX NCL_HOLs_Column4
+ON [KMSTech_Prod].[HOLs](Column4);
+GO --DROP INDEX NCL_HOLs_Column4 ON [KMSTech_Prod].[HOLs]
+
+--Check the execution time and observer the index seek and key look up happened(We are searching on Column4 and asking for 4 columns in a table, to get other column SQL server has look into cluster index) 
+SELECT * FROM [KMSTech_Prod].[HOLs]
+WHERE Column4=9442447
+
+--Key Lookup is fine when we are deleaing with low values, if we are deleaing with high number it will be more expensive
+
+--Covering Index
+CREATE NONCLUSTERED INDEX NCL_HOLs_Column4 ON [KMSTech_Prod].[HOLs](Column4)
+INCLUDE (Column2,Column3)
+GO -- DROP INDEX NCL_HOLs_Column4 ON [KMSTech_Prod].[HOLs]
+
+--Check SQL Server a specified database index fragmentation percentage (SQL)
+SELECT OBJECT_NAME(ips.OBJECT_ID)
+ ,i.NAME
+ ,ips.index_id
+ ,index_type_desc
+ ,avg_fragmentation_in_percent
+ ,avg_page_space_used_in_percent
+ ,page_count
+FROM sys.dm_db_index_physical_stats(DB_ID(), NULL, NULL, NULL, 'SAMPLED') ips
+INNER JOIN sys.indexes i ON (ips.object_id = i.object_id)
+ AND (ips.index_id = i.index_id)
+ORDER BY avg_fragmentation_in_percent DESC

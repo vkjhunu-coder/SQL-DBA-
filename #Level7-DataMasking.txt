@@ -1,0 +1,9 @@
+CREATE USER [SAI] WITH PASSWORD = 'Welcome@123';
+GO
+EXEC sp_addrolemember N'db_datareader',N'SAI';
+GO
+EXECUTE AS USER = 'SAI';
+GO
+Select * from saleslt.customer;
+REVERT
+GO

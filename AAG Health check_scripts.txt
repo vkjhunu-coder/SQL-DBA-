@@ -1,0 +1,190 @@
+--AAG Health check and benck mark values Replica & Synchronization State
+
+SELECT
+    ag.name AS AG_Name,
+    ar.replica_server_name,
+    ar.availability_mode_desc,
+    ar.failover_mode_desc,
+    rs.role_desc,
+    rs.connected_state_desc,
+    rs.synchronization_health_desc,
+
+    rs.last_connect_error_description
+FROM sys.dm_hadr_availability_replica_states rs
+JOIN sys.availability_replicas ar 
+    ON rs.replica_id = ar.replica_id
+JOIN sys.availability_groups ag 
+    ON ar.group_id = ag.group_id;
+
+
+✅ Benchmark
+
+synchronization_health_desc = HEALTHY
+synchronization_state_desc = SYNCHRONIZED (sync mode)
+connected_state_desc = CONNECTED
+
+
+--Database Level Sync Status
+
+SELECT
+    ag.name AS AG_Name,
+    db.name AS DB_Name,
+    drs.synchronization_state_desc,
+    drs.synchronization_health_desc,
+    drs.log_send_queue_size,
+    drs.redo_queue_size,
+    drs.last_commit_time
+FROM sys.dm_hadr_database_replica_states drs
+JOIN sys.databases db 
+    ON drs.database_id = db.database_id
+JOIN sys.availability_groups ag 
+    ON drs.group_id = ag.group_id;
+
+
+✅ Benchmark
+
+log_send_queue_size < 100 MB (ideal < 10 MB)
+redo_queue_size < 100 MB
+synchronization_state = SYNCHRONIZED
+
+
+--Listener Status
+
+SELECT
+    ag.name,
+    agl.dns_name,
+    agl.port,
+    ip.ip_address
+FROM sys.availability_group_listeners agl
+JOIN sys.availability_group_listener_ip_addresses ip 
+    ON agl.listener_id = ip.listener_id
+JOIN sys.availability_groups ag 
+    ON ag.group_id = agl.group_id;
+
+✅ Benchmark
+
+Listener reachable (ping / app connectivity)
+Always bound to active primary
+
+
+--1.4 Failover Readiness Check
+
+SELECT
+    ag.name,
+    ar.replica_server_name,
+    rs.role_desc,
+    rs.operational_state_desc,
+    rs.recovery_health_desc,
+    rs.synchronization_health_desc
+FROM sys.dm_hadr_availability_replica_states rs
+JOIN sys.availability_replicas ar 
+    ON rs.replica_id = ar.replica_id
+JOIN sys.availability_groups ag 
+    ON ag.group_id = ar.group_id;
+
+✅ Benchmark for automatic failover
+
+recovery_health_desc = ONLINE
+synchronization_health_desc = HEALTHY
+synchronous commit enabled
+
+--AAG Performance Health Checks
+
+--Log Send & Redo Latency
+
+SELECT
+    db_name(database_id) AS DBName,
+    log_send_queue_size,
+    log_send_rate,
+    redo_queue_size,
+    redo_rate,
+    (redo_queue_size / NULLIF(redo_rate,0)) AS Redo_Lag_Seconds
+FROM sys.dm_hadr_database_replica_states;
+
+✅ Benchmark
+
+Redo lag < 5 seconds (critical apps)
+Redo lag < 30 seconds (acceptable)
+
+--2.2 Commit Latency (Primary Impact)
+
+SELECT
+    DB_NAME(database_id) AS DBName,
+    commit_lag_ms = DATEDIFF(ms, last_commit_time, GETDATE())
+FROM sys.dm_hadr_database_replica_states
+WHERE is_primary_replica = 1;
+
+✅ Benchmark
+
+< 50 ms → Excellent
+50–200 ms → Acceptable
+
+
+200 ms → Investigate
+
+--HADR Wait Types (Critical Bottleneck Indicator)
+
+SELECT
+    wait_type,
+    waiting_tasks_count,
+    wait_time_ms
+FROM sys.dm_os_wait_stats
+WHERE wait_type LIKE 'HADR%';
+
+✅ Key waits:
+
+HADR_SYNC_COMMIT
+HADR_DATABASE_FLOW_CONTROL
+
+✅ Benchmark
+
+Should not dominate top 5 waits
+High HADR_SYNC_COMMIT = latency issue
+
+✅ 3. Backup & Log Health (Critical for AG)
+
+SELECT
+    database_name,
+    MAX(backup_finish_date) AS LastBackup
+FROM msdb.dbo.backupset
+GROUP BY database_name;
+
+✅ Benchmark
+
+Full backup: daily
+Log backup: every 5–15 minutes (AG databases)
+
+
+
+✅ 4. Disk & IO Latency Check
+
+SELECT
+    DB_NAME(vfs.database_id) AS DBName,
+    mf.physical_name,
+    io_stall_read_ms / NULLIF(num_of_reads,0) AS Read_Latency_ms,
+    io_stall_write_ms / NULLIF(num_of_writes,0) AS Write_Latency_ms
+FROM sys.dm_io_virtual_file_stats(NULL,NULL) vfs
+JOIN sys.master_files mf 
+    ON vfs.database_id = mf.database_id 
+    AND vfs.file_id = mf.file_id;
+
+✅ Benchmark
+
+Read latency < 10 ms
+Write latency < 5 ms
+
+
+20 ms = problem
+
+✅ 5. TempDB & Resource Pressure
+
+SELECT
+    SUM(user_object_reserved_page_count)*8/1024 AS UserObj_MB,
+    SUM(internal_object_reserved_page_count)*8/1024 AS Internal_MB
+FROM sys.dm_db_file_space_usage;
+
+✅ Check:
+
+TempDB contention impacts AG redo thread
+
+

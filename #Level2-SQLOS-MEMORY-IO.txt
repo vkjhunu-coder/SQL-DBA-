@@ -1,0 +1,18 @@
+SELECT * FROM sys.dm_os_schedulers WHERE status = 'VISIBLE ONLINE'
+GO
+go
+SELECT max_workers_count FROM sys.dm_os_sys_info
+GO
+SELECT * FROM sys.dm_os_waiting_tasks where session_id > 50
+GO
+SELECT * FROM sys.dm_os_performance_counters
+GO
+SELECT * FROM sys.dm_os_nodes
+GO
+SELECT * FROM sys.dm_os_memory_nodes
+GO
+SELECT * FROM sys.dm_os_process_memory  ----Not compatable on AZURE SQL DB
+GO
+SELECT * FROM sys.dm_os_memory_clerks
+GO
+SELECT * FROM sys.dm_io_virtual_file_stats(NULL,NULL)

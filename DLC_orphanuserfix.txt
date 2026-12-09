@@ -1,0 +1,34 @@
+USE [master]
+GO
+ALTER DATABASE [DLC] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE
+GO
+ALTER DATABASE [DLC] SET ALLOW_SNAPSHOT_ISOLATION ON
+GO
+ 
+USE [DLC]
+GO
+if exists(select * from tempdb..sysobjects where id = 
+object_id('tempdb..#t_users'))
+   drop table #t_users
+ 
+CREATE TABLE #t_users ( [name] sysname)
+ 
+INSERT #t_users ( [name] )
+SELECT [name] from sysusers where /*status = 2 and*/ name <> 'dbo' order by name
+ 
+declare @lc_name  sysname
+ 
+SET @lc_name = (SELECT MIN([name]) FROM #t_users)
+WHILE @lc_name IS NOT NULL
+BEGIN
+   IF exists(select * FROM master..syslogins WHERE [name] = @lc_name)
+   BEGIN
+      PRINT '***  fixing ' + @lc_name
+      EXEC sp_change_users_login 'AUTO_FIX', @lc_name
+   END
+   ELSE
+      PRINT '*** not fixing ' + @lc_name
+ 
+   SET @lc_name = (SELECT MIN([name]) FROM #t_users WHERE [name] > 
+@lc_name )
+END

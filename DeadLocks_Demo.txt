@@ -1,0 +1,174 @@
+                              ----------------/***DeadLock***/---------------
+
+--Below is the Code from the Video for Tracing Deadlock with
+--SQL Server Extended Events, works for 2008R2, 2012, 2014 , 2016, 2017 & 2019
+
+--=====================================
+--Trace Flags
+--1204 - this provides information about the nodes involved in the deadlock
+--1222 - returns deadlock information in an XML format
+--=====================================
+
+--#Enable Trace Flags Globally
+DBCC TRACEON(1204,1222,-1)
+GO
+--#Check Trace Flags Status
+DBCC TRACESTATUS(1204,1222,-1)
+GO
+--#Disable Trace Flags Globally
+DBCC TRACEOFF(1204,1222,-1)
+GO
+
+--=====================================
+--Clear SQL Error Logs
+--=====================================
+
+EXEC sp_cycle_errorlog
+GO
+
+
+
++++++++++++++++++++++++++++++++++++++++++DEMO+++++++++++++++++++++++++++++++++++++++
+
+-- Create table TableA
+CREATE TABLE TableA
+(
+    ID INT,
+    Name NVARCHAR(50)
+)
+Go
+
+-- Insert some test data
+INSERT INTO TableA values (101, 'Anurag')
+INSERT INTO TableA values (102, 'Mohanty')
+INSERT INTO TableA values (103, 'Pranaya')
+INSERT INTO TableA values (104, 'Rout')
+INSERT INTO TableA values (105, 'Sambit')
+Go
+
+-- Create table TableB
+CREATE TABLE TableB
+(
+    ID INT,
+    Name NVARCHAR(50)
+)
+Go
+
+-- Insert some test data
+INSERT INTO TableB values (1001, 'Priyanka')
+INSERT INTO TableB values (1002, 'Dewagan')
+INSERT INTO TableB values (1003, 'Preety')
+Go
+
+----------------/***Deadlock Situation***/---------------
+
+-- Transaction 1
+BEGIN TRANSACTION
+UPDATE TableA SET Name = 'Anurag From Transaction1' WHERE Id = 101
+
+WAITFOR DELAY '00:00:05'
+
+UPDATE TableB SET Name = 'Priyanka From Transaction1' WHERE Id = 1001
+COMMIT TRANSACTION
+ 
+-- Transaction 2
+
+BEGIN TRANSACTION
+UPDATE TableB SET Name = 'Priyanka From Transaction2' WHERE Id = 1001
+
+WAITFOR DELAY '00:00:15'
+
+UPDATE TableA SET Name = 'Anurag From Transaction2' WHERE Id = 101
+Commit Transaction
+
+----------------/***Handling the deadlock situation***/---------------
+
+--Transaction A
+
+RETRY: 
+BEGIN TRANSACTION
+BEGIN TRY
+UPDATE TableA SET Name = 'Anurag From Transaction1' WHERE Id = 101
+WAITFOR DELAY '00:00:10'
+UPDATE TableB SET Name = 'Priyanka From Transaction1' WHERE Id = 1001
+COMMIT TRANSACTION
+END TRY
+BEGIN CATCH
+      PRINT 'Rollback Transaction'
+      ROLLBACK TRANSACTION
+      IF ERROR_NUMBER() = 1205 -- Deadlock Error Number
+BEGIN
+      WAITFOR DELAY '00:00:00.05' -- Wait for 5 ms
+      GOTO RETRY -- Go to Label RETRY
+END
+END CATCH
+
+--Transaction B
+
+RETRY: 
+BEGIN TRANSACTION
+BEGIN TRY
+      UPDATE TableB SET Name = 'Priyanka From Transaction2' WHERE Id = 1001
+WAITFOR DELAY '00:00:15'
+UPDATE TableA SET Name = 'Anurag From Transaction2' WHERE Id = 101
+	COMMIT TRANSACTION
+END TRY
+BEGIN CATCH
+      PRINT 'Rollback Transaction'
+      ROLLBACK TRANSACTION
+      IF ERROR_NUMBER() = 1205 -- Deadlock Error Number
+BEGIN
+      WAITFOR DELAY '00:00:00.05' 
+      GOTO RETRY -- Go to RETRY
+END
+END CATCH
+
+
+----------------
+--Check your session's deadlock priority
+SELECT deadlock_priority FROM SYS.dm_exec_sessions WHERE session_id = @@SPID
+
+--Change deadlock priority to HIGH
+SET DEADLOCK_PRIORITY HIGH
+GO
+
+--Change deadlock priority to a numeric value
+SET DEADLOCK_PRIORITY -10
+
+
+--Get xml_deadlock_report events from system_health session file target
+WITH
+      --get trace folder path and append session name with wildcard (assumes base file name is same as session name)
+      all_trace_files AS (
+        SELECT path + '\system_health*.xel' AS FileNamePattern
+        FROM sys.dm_os_server_diagnostics_log_configurations
+        )
+      --get xml_deadlock_report events from all system_health trace files
+    , deadlock_reports AS (
+        SELECT CAST(event_data AS xml) AS deadlock_report_xml
+        FROM all_trace_files
+        CROSS APPLY sys.fn_xe_file_target_read_file ( FileNamePattern, NULL, NULL, NULL) AS trace_records
+        WHERE trace_records.object_name like 'xml_deadlock_report'
+    )
+SELECT
+      deadlock_report_xml.value('(/event/@timestamp)[1]', 'datetime2') AS UtcTimestamp
+    , deadlock_report_xml AS DeadlockReportXml
+FROM deadlock_reports;
+
+--=====================================
+--Performance Counters
+--=====================================
+
+SELECT 
+    'Deadlocks Occurrences Report', 
+    CONVERT(BIGINT,((1.0 * p.cntr_value / 
+NULLIF(datediff(DD,d.create_date,CURRENT_TIMESTAMP),0)))) as 
+AveragePerDay,
+    CAST(p.cntr_value AS NVARCHAR(100)) + ' deadlocks have been recorded 
+since startup.' AS Details, 
+    d.create_date as StartupDateTime
+FROM sys.dm_os_performance_counters p
+INNER JOIN sys.databases d ON d.name = 'tempdb'
+WHERE RTRIM(p.counter_name) = 'Number of Deadlocks/sec'
+AND RTRIM(p.instance_name) = '_Total'
+;

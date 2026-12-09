@@ -1,0 +1,77 @@
+If CPU Utilization is 100%, then identify:
+++++++++++++++++++++++++++++++++++++++++++
+
+Thread status
+If you’ve ever looked at your process list in SQL Server either by using sp_who2 or activity monitor, you may have noticed that there is a column in there called “Status” (activity monitor in Management Studio 2012 calls this “Task State”)
+
+There are some status’ which help you to understand how the queries execute, they are RUNNING, SUSPENDED and RUNNABLE
+
+RUNNING – the thread is actively running on the CPU.
+
+SUSPENDED – thread is waiting for a resource to become available. Thread is on the “waiter list”.
+
+RUNNABLE – resources are now available to the thread but as only one thread can execute on a CPU at any given time, the thread has to wait its turn. It goes to the bottom of the “RUNNABLE queue” and finally returns to a RUNNING state when it is its turn to run as controlled by the CPU scheduler.
++++++++++++++++++++++++++++++++++++
+
+SELECT * FROM sys.dm_os_schedulers;
+
+VISIBLE ONLINE (DAC) – thread scheduler used to manage the DAC (Dedicated Administator Connection)
+VISIBLE ONLINE – user thread schedulers
+HIDDEN ONLINE – internal operation thread schedulers
+
++++++++++++++++++++++++++++++++++++
+
+SQL OS is an engine having two DLLs. Till 2008 R2 it was part of the SQLServr.exe. But with SQL 2012 they made two separate DLLs called SQLMIN.DLL and SQLLANG.DLL. There are two more DLLs called SQLDK.DLL and SQLOS.DLL. They mainly contain the below code.
+
+SQLMIN.DLL – E.g.: Checkpoint, LazyWriter, LockMonitor.
+SQLLANG.DLL – E.g.: QueryProcessing Engine.
+SQLDK.DLL – E.g.: Scheduling Services, Memory Services, Monitors, Xevent.
+SQLOS.DLL – The main program for SQL OS.
+
+
+++++++++++++++++++++++++++
+SP_CONFIGURE 'remote admin connections', 1
+GO
+RECONFIGURE WITH OVERRIDE
+GO
+
+SP_CONFIGURE 'max worker threads', 255
+GO
+RECONFIGURE WITH OVERRIDE
+GO
+++++++++++++++++++++++++++
+Here is the table which lists all the automatically configured number of max worker threads for various combination of CPUs.
+Number of CPUs	64-bit computer
+<= 4 processors	512
+8 processors	576
+16 processors	704
+32 processors	960
+64 processors	1472
+128 processors	4480
+256 processors	8576
+
+
+++++++++++++++++++++++++++++++++++
+The formula for the threads is also very simple. Using the following formula, you can find threads for any number of CPUs.
+
+Number of CPUs	64-bit computer
+<= 4 processors	512
+> 4 processors and < 64 processors	512 + ((logical CPU’s – 4) * 16)
+> 64 processors				512 + ((logical CPU’s – 4) * 32)
+
+++++++++++++++++++++++++++++++++++
+
+T-SQL Script:
++++++++++++++
+declare @max int
+select @max = max_workers_count from sys.dm_os_sys_info
+
+select 
+    @max as 'TotalThreads',
+    sum(active_Workers_count) as 'CurrentThreads',
+    @max - sum(active_Workers_count) as 'AvailableThreads',
+    sum(runnable_tasks_count) as 'WorkersWaitingForCpu',
+    sum(work_queue_count) as 'RequestWaitingForThreads' ,
+    sum(current_workers_count) as 'AssociatedWorkers'
+from  
+    sys.dm_os_Schedulers where status='VISIBLE ONLINE'

@@ -1,0 +1,178 @@
+Sorting, Row Goals, and the TOP 100 Problem
+
+When you write a query to return the first few rows from a potential result set, you’ll often use the TOP clause.
+To give a precise meaning to the TOP operation, it will normally be accompanied by an ORDER BY clause. Together, the TOP…ORDER BY construction can be used to precisely identify which top ‘n’ rows should be returned.
+
+The ‘Top N’ Sort
+Thinking about how this requirement might be implemented in an executable query plan, we might expect to see a Sort iterator followed by a Top.
+In reality, the query optimizer can often collapse these two related operations into a single iterator, a Sort running in Top N Sort mode:
+
+					
+
+That is an idea you might find familiar if you read my previous post Row Goals and Grouping, where we saw how a Sort followed by a Stream Aggregate can sometimes be collapsed into a Sort iterator running in Sort Distinct mode.
+
+SQL Server 2019:
+use StackOverflow2013
+GO
+SELECT TOP 300
+p.Id,
+p.OwnerUserId,
+p.Title,
+p.Body,
+p.Score
+FROM dbo.Posts AS P
+WHERE p.OwnerUserId = 22656
+AND p.PostTypeId = 1
+ORDER BY p.Score DESC, p.Id DESC;
+GO
+SELECT TOP 99
+p.Id,
+p.OwnerUserId,
+p.Title,
+p.Body,
+p.Score
+FROM dbo.Posts AS P
+WHERE p.OwnerUserId = 22656
+AND p.PostTypeId = 1
+ORDER BY p.Score DESC, p.Id DESC;
+GO
+EXEC sp_blitzcache @sortorder = ' memory grants'
+
+Note:
+	• SQL server pulling char, varchar, nvarchar columns on select statement it will impact performance.
+	• SQL Services will use one algorithm upto 100 but if you we go with >100  will go for excessive grant memory.
+
+Ref:
+	• https://www.erikdarlingdata.com/starting-sql-sorts-and-memory/
+	• https://www.sql.kiwi/2010/08/sorting-row-goals-and-the-top-100-problem.html
+
+CHECKPOINT; 
+DBCC DROPCLEANBUFFERS; 
+DBCC FREEPROCCACHE; 
+GO
+
+
+use StackOverflow2013
+GO
+-- Test 1
+DECLARE
+    @RowNum integer,
+    @SomeId integer,
+    @SomeCode char(1000);
+ SELECT TOP (10)
+    @RowNum = TD.RowNum,
+    @SomeId = TD.SomeId,
+    @SomeCode = TD.SomeCode
+FROM dbo.TestData AS TD
+WHERE
+    TD.RowNum < 30000
+ORDER BY
+    TD.SomeCode ASC,
+    TD.someId DESC
+OPTION
+    (MAXDOP 1);
+
+--Test2   -- Which is taking more time
+SELECT TOP (100)
+   TD.RowNum,
+   TD.SomeId,
+   TD.SomeCode
+FROM dbo.TestData AS TD
+WHERE
+    TD.RowNum < 30000
+ORDER BY
+    TD.SomeCode ASC,
+    TD.RowNum DESC
+OPTION
+    (MAXDOP 1);
+--Fast running
+SELECT TOP (101)
+   TD.RowNum,
+   TD.SomeId,
+   TD.SomeCode
+FROM dbo.TestData AS TD
+WHERE
+    TD.RowNum < 30000
+ORDER BY
+    TD.SomeCode ASC,
+    TD.SomeId DESC
+OPTION
+    (MAXDOP 1);
+
+CREATE INDEX idx_test on testdata(someid) include(somecode) with(drop_existing=on)
+	CREATE INDEX idx_test on testdata(somecode,rownum DESC)
+
+Memory Grants:
+
+/*They'll be half full.
+Or half empty.
+Depends on how you look at it.
+Check out the arrow going into the Sort for data size*/
+ 
+SELECT *
+FROM
+(
+SELECT TOP (1000)
+     u.Id             --166MB (INT)
+    ,u.DisplayName   --300MB (NVARCHAR 46)
+    ,u.WebsiteUrl    --900MB (NVARCHAR 200)
+    ,u.Location      --1.2GB (NVARCHAR 100)
+    ,u.AboutMe       -- 9GB (NVARCHAR MAX)
+FROM dbo.Users AS u
+ORDER BY u.Reputation
+) AS u
+OPTION (MAXDOP 1);
+
+/*But the memory grant is about the same
+It goes up a little for the Hash Join
+The blocking operation during the Hash Join (build probe) allows them to share memory
+*/
+SELECT *
+FROM (
+SELECT TOP (1000) u.Id
+FROM dbo.Users AS u
+ORDER BY u.Reputation
+) AS u
+JOIN (
+SELECT TOP (1000)
+u.Id
+FROM dbo.Users AS u
+ORDER BY u. Reputation
+) AS u2
+ON u.Id = u2.Id
+OPTION (MAXDOP 1);
+/*If we force a Nested Loop Join, the memory grant doubles With no blocking operator, grants can't be shared
+Nested loops doesn't block anything, it just starts looking for rows on the inner side as soon as they arrive
+*/
+ 
+SELECT *
+FROM (
+SELECT TOP (1000)
+u. Id
+FROM dbo.Users AS u
+ORDER BY u.Reputation
+) AS u
+INNER LOOP JOIN (--Force the loop join
+SELECT TOP (1000) u.Id
+FROM dbo.Users AS u
+ORDER BY u.Reputation
+) AS u2
+ON u.Id = u2.Id 
+OPTION (MAXDOP 1);
+
+
+/* 
+If I run this, there's one Sort 
+The query asks for 166MB of memory for it 
+No index to support my order by... 
+Id is only an integer */
+ 
+SELECT *
+FROM
+(
+SELECT TOP (1000) 
+        u.Id 
+FROM dbo.Users AS u 
+ORDER BY u.Reputation
+) AS u
+OPTION (MAXDOP 1);
